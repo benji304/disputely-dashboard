@@ -3,13 +3,11 @@ import pandas as pd
 import plotly.express as px
 import requests
 from datetime import datetime
-import time
 
 st.set_page_config(page_title="Disputely Growth Dashboard", layout="wide", page_icon="📊")
 st.title("Disputely Initiatives Dashboard")
 st.caption("Live X metrics for @getdisputely + Affiliate / Outreach tracking")
 
-# ---------- Secrets ----------
 try:
     BEARER = st.secrets["X_BEARER_TOKEN"]
 except Exception:
@@ -18,17 +16,14 @@ except Exception:
 
 HEADERS = {"Authorization": f"Bearer {BEARER}"}
 
-# ---------- Fetch live tweets ----------
-@st.cache_data(ttl=1800)  # refresh every 30 minutes
+@st.cache_data(ttl=1800)
 def fetch_disputely_tweets(max_results=50):
-    # Get user ID
     user_url = "https://api.x.com/2/users/by/username/getdisputely"
     user_resp = requests.get(user_url, headers=HEADERS)
     if user_resp.status_code != 200:
         return None, f"User lookup failed: {user_resp.text}"
     user_id = user_resp.json()["data"]["id"]
 
-    # Get recent tweets with metrics
     tweets_url = f"https://api.x.com/2/users/{user_id}/tweets"
     params = {
         "max_results": max_results,
@@ -57,7 +52,6 @@ def fetch_disputely_tweets(max_results=50):
         })
     return pd.DataFrame(rows), None
 
-# ---------- Outreach storage (session for now; upgrade to Google Sheet later) ----------
 if "outreach" not in st.session_state:
     st.session_state.outreach = pd.DataFrame(columns=[
         "handle", "platform", "status", "type", "notes", "date_added", "views_contributed"
@@ -65,7 +59,6 @@ if "outreach" not in st.session_state:
 
 STATUSES = ["Not contacted", "Outreached", "Replied", "Negotiating", "Agreed", "Pending", "Posted", "Not interested", "On hold"]
 
-# ---------- Sidebar ----------
 st.sidebar.header("Log New Outreach")
 with st.sidebar.form("outreach_form"):
     handle = st.text_input("X Handle (without @)", placeholder="exampleuser")
@@ -84,7 +77,6 @@ with st.sidebar.form("outreach_form"):
         st.session_state.outreach = pd.concat([st.session_state.outreach, new_row], ignore_index=True)
         st.success(f"Added @{handle} as Outreached")
 
-# ---------- Main tabs ----------
 tab1, tab2, tab3 = st.tabs(["X Account (Live)", "Top Tweets", "Outreach & Affiliates"])
 
 with tab1:
@@ -138,8 +130,4 @@ with tab3:
     st.session_state.outreach = edited
 
 st.sidebar.markdown("---")
-st.sidebar.caption("Data refreshes every 30 min. After setup, regenerate your Bearer Token in the X portal.")
-        st.write("No YouTube creators in current filter. Add rows above or adjust filters.")
-
-st.sidebar.markdown("---")
-st.sidebar.success("Public dashboard — share this link with the team")
+st.sidebar.caption("Data refreshes every 30 min.")
