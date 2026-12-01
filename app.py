@@ -1,97 +1,144 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
+import requests
 from datetime import datetime
+import time
 
 st.set_page_config(page_title="Disputely Growth Dashboard", layout="wide", page_icon="📊")
 st.title("Disputely Initiatives Dashboard")
-st.caption("X Account Management · X Affiliates · YouTube Creators")
+st.caption("Live X metrics for @getdisputely + Affiliate / Outreach tracking")
 
-# ---------- Sample data (replace later with Google Sheets / API) ----------
-dates = pd.date_range(start="2026-10-01", end="2026-11-30", freq="W")
-df_views = pd.DataFrame({
-    "week": dates,
-    "views": [1200, 2500, 1800, 4200, 3100, 5800, 4500, 7200, 6100]
-})
-df_views["wow"] = df_views["views"].pct_change() * 100
+# ---------- Secrets ----------
+try:
+    BEARER = st.secrets["X_BEARER_TOKEN"]
+except Exception:
+    st.error("Add X_BEARER_TOKEN to Streamlit Secrets (Settings → Secrets)")
+    st.stop()
 
-top_tweets = pd.DataFrame({
-    "date": ["2026-11-25", "2026-11-27", "2026-11-13", "2026-10-01"],
-    "content": [
-        "bro just gave every ecom brand the blueprint...",
-        "black friday volume is great until the january chargeback wave hits",
-        "High Refund Rates Are Quietly Hurting Your Store...",
-        "Q4 free chargeback fighting"
-    ],
-    "views": [9510, 709, 133000, 85000],
-    "likes": [121, 9, 66, 311],
-    "type": ["Personal", "Personal", "Personal", "Personal"]
-})
+HEADERS = {"Authorization": f"Bearer {BEARER}"}
 
-affiliates = pd.DataFrame({
-    "name": ["Creator A", "Creator B", "Creator C", "YouTuber X", "Affiliate Y"],
-    "platform": ["X", "X", "X", "YouTube", "X"],
-    "status": ["Outreached", "Replied", "Agreed", "Negotiating", "Posted"],
-    "type": ["Paid Affiliate", "Paid Affiliate", "Organic", "Paid Affiliate", "Personal Engagement"],
-    "views_contributed": [5000, 1200, 800, 15000, 300],
-    "last_updated": ["2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-24"]
-})
+# ---------- Fetch live tweets ----------
+@st.cache_data(ttl=1800)  # refresh every 30 minutes
+def fetch_disputely_tweets(max_results=50):
+    # Get user ID
+    user_url = "https://api.x.com/2/users/by/username/getdisputely"
+    user_resp = requests.get(user_url, headers=HEADERS)
+    if user_resp.status_code != 200:
+        return None, f"User lookup failed: {user_resp.text}"
+    user_id = user_resp.json()["data"]["id"]
+
+    # Get recent tweets with metrics
+    tweets_url = f"https://api.x.com/2/users/{user_id}/tweets"
+    params = {
+        "max_results": max_results,
+        "tweet.fields": "created_at,public_metrics,text",
+        "exclude": "retweets,replies"
+    }
+    resp = requests.get(tweets_url, headers=HEADERS, params=params)
+    if resp.status_code != 200:
+        return None, f"Tweets fetch failed: {resp.text}"
+    
+    data = resp.json().get("data", [])
+    rows = []
+    for t in data:
+        m = t.get("public_metrics", {})
+        rows.append({
+            "id": t["id"],
+            "date": t["created_at"][:10],
+            "content": t["text"][:140] + "..." if len(t["text"]) > 140 else t["text"],
+            "full_text": t["text"],
+            "views": m.get("impression_count", 0),
+            "likes": m.get("like_count", 0),
+            "reposts": m.get("retweet_count", 0),
+            "replies": m.get("reply_count", 0),
+            "bookmarks": m.get("bookmark_count", 0),
+            "quotes": m.get("quote_count", 0),
+        })
+    return pd.DataFrame(rows), None
+
+# ---------- Outreach storage (session for now; upgrade to Google Sheet later) ----------
+if "outreach" not in st.session_state:
+    st.session_state.outreach = pd.DataFrame(columns=[
+        "handle", "platform", "status", "type", "notes", "date_added", "views_contributed"
+    ])
 
 STATUSES = ["Not contacted", "Outreached", "Replied", "Negotiating", "Agreed", "Pending", "Posted", "Not interested", "On hold"]
 
-# ---------- Filters ----------
-st.sidebar.header("Filters")
-type_filter = st.sidebar.multiselect(
-    "Type",
-    ["Organic", "Paid Affiliate", "Personal Engagement"],
-    default=["Organic", "Paid Affiliate", "Personal Engagement"]
-)
-platform_filter = st.sidebar.multiselect("Platform", ["X", "YouTube"], default=["X", "YouTube"])
+# ---------- Sidebar ----------
+st.sidebar.header("Log New Outreach")
+with st.sidebar.form("outreach_form"):
+    handle = st.text_input("X Handle (without @)", placeholder="exampleuser")
+    notes = st.text_area("Notes (optional)")
+    submitted = st.form_submit_button("Add as Outreached")
+    if submitted and handle:
+        new_row = pd.DataFrame([{
+            "handle": handle.strip().lstrip("@"),
+            "platform": "X",
+            "status": "Outreached",
+            "type": "Paid Affiliate",
+            "notes": notes,
+            "date_added": datetime.now().strftime("%Y-%m-%d"),
+            "views_contributed": 0
+        }])
+        st.session_state.outreach = pd.concat([st.session_state.outreach, new_row], ignore_index=True)
+        st.success(f"Added @{handle} as Outreached")
 
-filtered = affiliates[
-    affiliates["type"].isin(type_filter) & affiliates["platform"].isin(platform_filter)
-]
-
-# ---------- Tabs ----------
-tab1, tab2, tab3, tab4 = st.tabs(["Overview & Trends", "X Account", "X Affiliates", "YouTube Creators"])
+# ---------- Main tabs ----------
+tab1, tab2, tab3 = st.tabs(["X Account (Live)", "Top Tweets", "Outreach & Affiliates"])
 
 with tab1:
-    st.subheader("Views Trends")
-    c1, c2 = st.columns(2)
-    with c1:
-        st.plotly_chart(px.line(df_views, x="week", y="views", title="Weekly Views", markers=True), use_container_width=True)
-    with c2:
-        st.plotly_chart(px.bar(df_views.dropna(), x="week", y="wow", title="WoW % Change", color="wow", color_continuous_scale="RdYlGn"), use_container_width=True)
+    st.subheader("Live @getdisputely Metrics")
+    df, error = fetch_disputely_tweets()
+    if error:
+        st.error(error)
+    elif df is not None and not df.empty:
+        total_views = df["views"].sum()
+        total_likes = df["likes"].sum()
+        total_reposts = df["reposts"].sum()
+        total_bookmarks = df["bookmarks"].sum()
+        
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Total Views (recent)", f"{total_views:,}")
+        c2.metric("Total Likes", f"{total_likes:,}")
+        c3.metric("Total Reposts", f"{total_reposts:,}")
+        c4.metric("Total Bookmarks", f"{total_bookmarks:,}")
 
-    st.subheader("Status Breakdown")
-    if not filtered.empty:
-        st.plotly_chart(px.pie(filtered, names="status", title="Affiliate Statuses"), use_container_width=True)
+        df["date"] = pd.to_datetime(df["date"])
+        weekly = df.groupby(df["date"].dt.to_period("W"))["views"].sum().reset_index()
+        weekly["date"] = weekly["date"].astype(str)
+        st.plotly_chart(px.line(weekly, x="date", y="views", title="Weekly Views", markers=True), use_container_width=True)
+    else:
+        st.info("No tweets returned yet.")
 
 with tab2:
     st.subheader("Top Performing Tweets")
-    st.dataframe(top_tweets.sort_values("views", ascending=False), use_container_width=True, hide_index=True)
-    st.plotly_chart(px.bar(top_tweets, x="content", y="views", color="likes", title="Views by Tweet"), use_container_width=True)
+    df, error = fetch_disputely_tweets()
+    if df is not None and not df.empty:
+        st.dataframe(
+            df.sort_values("views", ascending=False)[["date", "content", "views", "likes", "reposts", "bookmarks"]],
+            use_container_width=True,
+            hide_index=True
+        )
+        st.plotly_chart(px.bar(df.head(10), x="content", y="views", color="likes", title="Top 10 by Views"), use_container_width=True)
 
 with tab3:
-    st.subheader("X Affiliates – Outreach & Status")
-    st.info("Anyone you message initially → add as **Outreached**. Update status when they reply.")
-    st.data_editor(
-        filtered[filtered["platform"] == "X"] if not filtered.empty else affiliates[affiliates["platform"]=="X"],
+    st.subheader("Outreach & Affiliates")
+    st.info("Anyone you message on X → add them in the sidebar form (status starts as Outreached). Update status below.")
+    edited = st.data_editor(
+        st.session_state.outreach,
         column_config={
             "status": st.column_config.SelectboxColumn("Status", options=STATUSES),
             "type": st.column_config.SelectboxColumn("Type", options=["Organic", "Paid Affiliate", "Personal Engagement"])
         },
         num_rows="dynamic",
         use_container_width=True,
-        key="x_aff"
+        key="outreach_editor"
     )
+    st.session_state.outreach = edited
 
-with tab4:
-    st.subheader("YouTube Creators")
-    yt = filtered[filtered["platform"] == "YouTube"]
-    if not yt.empty:
-        st.data_editor(yt, column_config={"status": st.column_config.SelectboxColumn("Status", options=STATUSES)}, use_container_width=True)
-    else:
+st.sidebar.markdown("---")
+st.sidebar.caption("Data refreshes every 30 min. After setup, regenerate your Bearer Token in the X portal.")
         st.write("No YouTube creators in current filter. Add rows above or adjust filters.")
 
 st.sidebar.markdown("---")
